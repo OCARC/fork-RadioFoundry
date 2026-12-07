@@ -2,7 +2,9 @@
 // Copyright (c) 2026 The RadioFoundry Authors
 // OCARC repeaters in the Codeplug Editor: a button on the Channels tab's action bar fetches ocarc.ca's whole
 // catalogue once (cached for the rest of the page's life) and opens a dialog to pick which to add, each as an FM
-// channel in a new zone. One undoable change.
+// channel - sources/output.js's addOcarcChannels sorts the picked repeaters into zones by band automatically (a
+// band over the zone channel limit splits into more than one), so there is nothing to ask the user here beyond
+// which repeaters. One undoable change.
 
 import { register } from "./extensions.js";
 import { h, button, progressBar } from "../flasher/dom.js";
@@ -50,7 +52,7 @@ function picker(api, repeaters) {
 			summary.textContent = t("editor.ocarc.selected", { n: selected.size });
 		} }), ` ${r.callsign} ${r.name}`)),
 		h("td", { class: "small muted" }, ocarc.describe(r)),
-		h("td", { class: "small muted" }, r.location));
+		h("td", { class: "small muted" }, `${r.location} · ${r.band}`));
 	rows.replaceChildren(h("table", {}, h("tbody", {}, ...repeaters.map(row))));
 	summary.textContent = t("editor.ocarc.selected", { n: 0 });
 
@@ -62,9 +64,13 @@ function picker(api, repeaters) {
 		if (!chosen.length) return api.say(t("editor.ocarc.none_selected"), "bad");
 		let r = null;
 		api.change(t("editor.ocarc.undo"), () => {
-			r = addOcarcChannels(api.model, chosen, { zoneName: t("editor.ocarc.zone") });
+			r = addOcarcChannels(api.model, chosen);
 		});
 		close();
-		api.say(t("editor.ocarc.added", { n: r.added }) + (r.full ? " " + t("editor.ocarc.full") : ""), r.full ? "warn" : "ok");
+		const parts = [t("editor.ocarc.added", { n: r.added })];
+		if (r.zones) parts.push(t("editor.ocarc.zones", { n: r.zones }));
+		if (r.full) parts.push(t("editor.ocarc.full"));
+		if (r.unzoned) parts.push(t("editor.ocarc.unzoned", { n: r.unzoned }));
+		api.say(parts.join(" "), r.full || r.unzoned ? "warn" : "ok");
 	}, () => {}, { cancel: t("editor.cancel") });
 }

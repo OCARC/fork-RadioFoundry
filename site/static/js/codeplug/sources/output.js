@@ -8,7 +8,8 @@ import * as iddb from "../iddb.js";
 import { LIMITS } from "../records.js";
 import { newContact, newChannel, assignNumbers } from "../model.js";
 import { format } from "./radioid.js";
-import { foldLetters, parseTone } from "../fields.js";
+import { foldLetters, parseTone, nameBytes } from "../fields.js";
+import { regionOf, shortenPlaceName, dropQualifiers } from "./ocarc.js";
 
 // The room for the ID database: a radio's codeplug end as an image address (radios.json codeplug {base, end})
 export function iddbEnd(radio) {
@@ -101,30 +102,94 @@ export function addContacts(m, users, { template, upper = false }) {
 	return { added, existing, full };
 }
 
+// text, byte-cut to max without splitting a character (nameBytes measures the way putName/validate do, which isn't
+// always one byte per character)
+function cutToBytes(text, max) {
+	let out = "", bytes = 0;
+	for (const ch of text) {
+		const n = nameBytes(ch);
+		if (bytes + n > max) break;
+		out += ch;
+		bytes += n;
+	}
+	return out.trim();
+}
+
+// text condensed to fit within maxBytes the way a ham already would by hand - common words shortened
+// (shortenPlaceName: "Mountain" -> "Mtn", a compass point to one letter, ocarc.js's own table), then a qualifier
+// that only disambiguated two names dropped (dropQualifiers), before ever cutting it outright - then made unique
+// against every name in used (which the caller seeds with the model's existing channel names), so two repeaters
+// condensing to the same text don't collide into one indistinguishable channel. Confirmed worth doing, not just in
+// theory: 74 of ocarc.ca's 240 repeaters (2026-12) have a title over the 16-character limit, the longest more than
+// twice that, and some pairs ("Kelowna Packet Node (alternate access)" / "... Node / Gateway") agree on everything
+// up to the point a plain cut would land
+function fitName(text, maxBytes, used) {
+	let name = shortenPlaceName(text);
+	if (nameBytes(name) > maxBytes) name = cutToBytes(dropQualifiers(name), maxBytes) || cutToBytes(name, maxBytes);
+	if (!used.has(name)) {
+		used.add(name);
+		return name;
+	}
+	for (let n = 2; n < 1000; n++) {
+		const suffix = ` ${n}`;
+		const candidate = cutToBytes(name, maxBytes - nameBytes(suffix)) + suffix;
+		if (!used.has(candidate)) {
+			used.add(candidate);
+			return candidate;
+		}
+	}
+	return name; // a thousand repeaters condensing to the same base name: give up disambiguating further
+}
+
 // Add OCARC repeaters (sources/ocarc.js's shape) as FM channels: mhz is the output (rxHz), offsetMhz shifts it for
-// txHz, and the tones map straight across (ocarc.js: already the subscriber radio's own point of view). Stops at
-// the channel limit; the rest are left out. zoneName, given, puts the added channels in a new zone, up to the
-// zone's own channel limit, unless the zone table is already full. Returns {added, full}
-export function addOcarcChannels(m, repeaters, { zoneName = "" } = {}) {
-	let added = 0, full = 0;
-	const made = [];
-	for (const r of repeaters) {
+// txHz, and the tones map straight across (ocarc.js: already the subscriber radio's own point of view). Each
+// channel's name is condensed to fit (fitName), not just cut off. Channels are grouped into zones by band
+// (ocarc.js's bandOf) - the one piece of the feed's own organization short enough to fit a zone's own 16-byte name
+// on its own; field_location, the closer fit for "region", runs long and messy in the real data (confirmed live),
+// so it can only ever be a sort key here, not a zone's own name. A band with more repeaters than the zone channel
+// limit holds splits into several zones ("OCARC 2m 1", "OCARC 2m 2", ...), sorted by region first so each split
+// stays geographically contiguous rather than an arbitrary slice.
+//
+// Stops adding channels at the channel limit; a zone that would exceed the zone-table limit instead leaves its
+// channels unzoned (still added - just not grouped, same as chirp.js's own too-many-zones case). Returns
+// {added, full, zones, unzoned}
+export function addOcarcChannels(m, repeaters) {
+	let added = 0, full = 0, unzoned = 0;
+	const usedNames = new Set(m.channels.map((c) => c.name));
+	const byBand = new Map();
+	const sorted = [...repeaters].sort((a, b) =>
+		regionOf(a.location).localeCompare(regionOf(b.location)) || a.name.localeCompare(b.name));
+	for (const r of sorted) {
 		if (m.channels.length >= LIMITS.channels) {
 			full++;
 			continue;
 		}
 		const c = newChannel({
-			name: (r.name || r.callsign).slice(0, LIMITS.name),
+			name: fitName(r.name || r.callsign, LIMITS.name, usedNames),
 			rxHz: Math.round(r.mhz * 1e6), txHz: Math.round((r.mhz + r.offsetMhz) * 1e6), mode: "fm",
 			rxTone: parseTone(r.rxTone) ?? "", txTone: parseTone(r.txTone) ?? "",
 		});
 		m.channels.push(c);
-		made.push(c);
 		added++;
+		const band = r.band || "Other";
+		if (!byBand.has(band)) byBand.set(band, []);
+		byBand.get(band).push(c);
 	}
 	assignNumbers(m.channels, LIMITS.channels);
-	if (zoneName && made.length && m.zones.length < LIMITS.zones) {
-		m.zones.push({ name: zoneName.slice(0, LIMITS.name), channels: made.slice(0, LIMITS.zoneChannels) });
+
+	let zones = 0;
+	for (const [band, channels] of byBand) {
+		const chunks = [];
+		for (let i = 0; i < channels.length; i += LIMITS.zoneChannels) chunks.push(channels.slice(i, i + LIMITS.zoneChannels));
+		chunks.forEach((chunk, i) => {
+			if (m.zones.length >= LIMITS.zones) {
+				unzoned += chunk.length;
+				return;
+			}
+			const name = chunks.length > 1 ? `OCARC ${band} ${i + 1}` : `OCARC ${band}`;
+			m.zones.push({ name: name.slice(0, LIMITS.name), channels: chunk });
+			zones++;
+		});
 	}
-	return { added, full };
+	return { added, full, zones, unzoned };
 }

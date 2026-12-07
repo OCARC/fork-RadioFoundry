@@ -21,6 +21,17 @@ from . import repo
 IGNORED = {".git", ".claude", "build", "codecs", "third_party", "node_modules", "__pycache__"}
 POLL_S = 0.5
 
+# path -> (upstream URL, request headers, the content type to answer with): functions/api/<name>.js's local-serve
+# equivalent, one entry per Cloudflare Pages Function that proxies an external feed
+PROXIES = {
+	"/api/amsat-tle": ("https://www.amsat.org/tle/daily-bulletin.txt",
+			   {"Accept": "text/plain", "User-Agent": "RadioFoundry site TLE updater"},
+			   "text/plain; charset=utf-8"),
+	"/api/ocarc-frequencies": ("https://www.ocarc.ca/frequencies.json",
+				   {"Accept": "application/json", "User-Agent": "RadioFoundry site OCARC repeater lookup"},
+				   "application/json; charset=utf-8"),
+}
+
 
 def snapshot(roots, skip=()):
 	"""{file: (size, time)} of everything under roots, without IGNORED and the directories in skip."""
@@ -58,26 +69,27 @@ def build(command, out, env):
 class Handler(http.server.SimpleHTTPRequestHandler):
 	def end_headers(self):
 		# a reload shows the last build: the browser asks the server before using its copy
-		if getattr(self, "path", "").partition("?")[0] != "/api/amsat-tle":
+		if getattr(self, "path", "").partition("?")[0] not in PROXIES:
 			self.send_header("Cache-Control", "no-cache")
 		super().end_headers()
 
 	def do_GET(self):
-		if self.path.partition("?")[0] != "/api/amsat-tle":
+		path = self.path.partition("?")[0]
+		if path not in PROXIES:
 			return super().do_GET()
+		url, headers, content_type = PROXIES[path]
 		try:
-			request = urllib.request.Request("https://www.amsat.org/tle/daily-bulletin.txt",
-							 headers={"Accept": "text/plain", "User-Agent": "RadioFoundry site TLE updater"})
+			request = urllib.request.Request(url, headers=headers)
 			with urllib.request.urlopen(request, timeout=20) as response:
 				body = response.read(1000001)
 				if len(body) > 1000000:
-					self.send_error(502, "AMSAT bulletin exceeds the size limit")
+					self.send_error(502, "%s exceeds the size limit" % path)
 					return
 		except Exception:
-			self.send_error(502, "AMSAT bulletin is temporarily unavailable")
+			self.send_error(502, "%s is temporarily unavailable" % path)
 			return
 		self.send_response(200)
-		self.send_header("Content-Type", "text/plain; charset=utf-8")
+		self.send_header("Content-Type", content_type)
 		self.send_header("Cache-Control", "public, max-age=3600")
 		self.send_header("Content-Length", str(len(body)))
 		self.end_headers()

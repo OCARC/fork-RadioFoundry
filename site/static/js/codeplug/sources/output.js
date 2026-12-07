@@ -6,9 +6,9 @@
 
 import * as iddb from "../iddb.js";
 import { LIMITS } from "../records.js";
-import { newContact } from "../model.js";
+import { newContact, newChannel, assignNumbers } from "../model.js";
 import { format } from "./radioid.js";
-import { foldLetters } from "../fields.js";
+import { foldLetters, parseTone } from "../fields.js";
 
 // The room for the ID database: a radio's codeplug end as an image address (radios.json codeplug {base, end})
 export function iddbEnd(radio) {
@@ -99,4 +99,32 @@ export function addContacts(m, users, { template, upper = false }) {
 		added++;
 	}
 	return { added, existing, full };
+}
+
+// Add OCARC repeaters (sources/ocarc.js's shape) as FM channels: mhz is the output (rxHz), offsetMhz shifts it for
+// txHz, and the tones map straight across (ocarc.js: already the subscriber radio's own point of view). Stops at
+// the channel limit; the rest are left out. zoneName, given, puts the added channels in a new zone, up to the
+// zone's own channel limit, unless the zone table is already full. Returns {added, full}
+export function addOcarcChannels(m, repeaters, { zoneName = "" } = {}) {
+	let added = 0, full = 0;
+	const made = [];
+	for (const r of repeaters) {
+		if (m.channels.length >= LIMITS.channels) {
+			full++;
+			continue;
+		}
+		const c = newChannel({
+			name: (r.name || r.callsign).slice(0, LIMITS.name),
+			rxHz: Math.round(r.mhz * 1e6), txHz: Math.round((r.mhz + r.offsetMhz) * 1e6), mode: "fm",
+			rxTone: parseTone(r.rxTone) ?? "", txTone: parseTone(r.txTone) ?? "",
+		});
+		m.channels.push(c);
+		made.push(c);
+		added++;
+	}
+	assignNumbers(m.channels, LIMITS.channels);
+	if (zoneName && made.length && m.zones.length < LIMITS.zones) {
+		m.zones.push({ name: zoneName.slice(0, LIMITS.name), channels: made.slice(0, LIMITS.zoneChannels) });
+	}
+	return { added, full };
 }

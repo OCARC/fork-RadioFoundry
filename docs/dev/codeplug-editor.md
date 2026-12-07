@@ -32,14 +32,14 @@ use it too. Both are plain ES modules that also run in Node. The user's view is 
 | `codeplug/fakecps.js` | A simulated RadioFoundry radio: VERSION, CPS reads, sector writes and `C 5`, writes refused outside the codeplug as the radio refuses them |
 | `codeplug/fastlink.js` | The fast codeplug protocol ([cps-fast.md](../spec/cps-fast.md)): block CRCs, LZ4 reads and pipelined writes |
 | `codeplug/iddb.js` | The DMR ID database in format N and format C ([iddb-compact.md](../spec/iddb-compact.md)): write, read, convert, size |
-| `codeplug/sources/` | Contacts sources: `radioid.js` (RadioID.net's `user.csv` and API), `regions.js` (generated region names), `output.js` (users to the ID database or contacts) |
+| `codeplug/sources/` | Contacts sources: `radioid.js` (RadioID.net's `user.csv` and API), `regions.js` (generated region names). Channels sources: `ocarc.js` (ocarc.ca's repeater list). `output.js` (users to the ID database or contacts, OCARC repeaters to channels and a zone) |
 | `editor/app.js` | The page: tabs, the file menu, radio read and write, the draft |
 | `editor/grid.js`, `views.js` | The table (in-place edit, sort, filter, selection, keyboard) and each record kind's columns, form and membership editor |
 | `editor/undo.js` | Snapshots of every table's order and every record's fields |
 | `editor/modesview.js`, `modefields.js` | The Systems tab, its dialogs (system, entries, key) and the Radio tab's mode settings; the fields a mode module declares turned into form fields |
 | `editor/files.js` | What an opened file holds (codeplug image, backup bundle, `codeplug.bin`), and the draft in IndexedDB |
 | `editor/extensions.js`, `parts.js` | Optional parts register their Save items, table actions, text file openers and DMR ID Database views. `parts.js` lists them, so a part is added without touching `app.js` |
-| `editor/csvpart.js`, `qdmrpart.js`, `chirppart.js`, `contactspart.js` | The CSV, qdmr YAML, CHIRP CSV and RadioID parts |
+| `editor/csvpart.js`, `qdmrpart.js`, `chirppart.js`, `contactspart.js`, `ocarcpart.js` | The CSV, qdmr YAML, CHIRP CSV, RadioID and OCARC parts |
 
 Add `#sim` to the page's address to read and write a simulated radio (`fakecps.js`), `#sim-compact` for one that
 reads format C ID databases, `#sim-modes` for one whose features report every channel mode in the registry. Append `&release=vYY.M` for a radio that runs that release, or `&git_time=N` for a build
@@ -104,13 +104,23 @@ come 200 users at a time, one request after another. Larger selections use a `us
 data is in the repository or on the site: `regions.js` holds only country and state names
 (`site/rfoundrysite/radioid_regions.py`).
 
+## OCARC repeaters
+
+ocarc.ca/frequencies.json sends no CORS headers, so `ocarc.js` fetches it through this site's own proxy
+(`/api/ocarc-frequencies`, [website.md](website.md)) rather than directly. Its own JSON array is followed by a
+leaked PHP/Symfony debug trace; `extractArray` finds the bracket that actually closes the array and parses only
+that prefix, rather than trusting `JSON.parse` on the whole reply. The feed has no regions or paging: one fetch gets
+every repeater, cached for the rest of the page's life. `field_tx_tone`/`field_rx_tone` are confirmed to already be
+the subscriber radio's own point of view, so `output.js`'s `addOcarcChannels` maps them straight across.
+
 ## Tests
 
 `site/tests/codeplug.test.mjs` checks the decoder and encoder against the radio's own codeplug code: `fixtures.py`
 builds `tests/host/cpsSim`, stores a populated codeplug, and records what the radio reads back (`--detail`). The JS
 decode must match it, and the encode must store what the radio then reads. `csv.test.mjs` covers the CSV round trips and
 import problems; `sources.test.mjs` covers the RadioID parser, the API client against a fake `fetch` (the key never sent
-through the proxy), templates and outputs. `chirp.test.mjs` covers the CHIRP CSV mapping, its round trip and what it
+through the proxy), templates and outputs. `ocarc.test.mjs` covers the OCARC parser (including a fixture with the real
+trailing debug trace), `addOcarcChannels`, and the `/api/ocarc-frequencies` proxy against a fake `fetch`. `chirp.test.mjs` covers the CHIRP CSV mapping, its round trip and what it
 can't read, and the CHIRP image reader: a made-up image in the documented layout, other radios, cut short images and
 receive-only channels. `qdmr.test.mjs` covers the YAML parser, the mapping, round trips and the converters; when
 `dmrconf` (qdmr's command line tool) is installed it also encodes an exported file. Nothing reaches the network.

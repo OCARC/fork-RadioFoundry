@@ -9,6 +9,13 @@
 // The endpoint's own JSON array is followed by a leaked PHP/Symfony debug trace (confirmed live against ocarc.ca,
 // not assumed): JSON.parse on the raw body throws, so extractArray walks the text tracking string/escape state to
 // find the bracket that actually closes the array, and parses only that prefix.
+//
+// band (bandOf) is read off each repeater's own frequency, not the feed's own free-text field_band: the five bands
+// it actually uses (confirmed live) are clean, but matching them by numeric range needs no wording to ever agree
+// with the feed's. output.js's addOcarcChannels groups imported channels into zones by this band, since it is the
+// one piece of the feed's own organization short enough to fit the editor's 16-byte zone name on its own
+// (field_location, the closer fit for "region", runs from 3 to 38 characters in the real data, confirmed live, so
+// it can only ever be a sort key, not a zone's own name).
 
 export const ID = "ocarc";
 export const PROXY = "/api/ocarc-frequencies";
@@ -74,9 +81,63 @@ function latLon(text) {
 	return parts.length === 2 && parts.every(Number.isFinite) ? { lat: parts[0], lon: parts[1] } : null;
 }
 
+// The handful of entities actually seen in the live feed's title_1 (confirmed, e.g. "Debeck&#039;s Hill"), plus a
+// general numeric fallback - not a full HTML-entity table, since title_1 is Drupal's own node title, not arbitrary
+// markup
+const ENTITIES = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " " };
+function decodeEntities(text) {
+	return String(text ?? "").replace(/&(#x?[0-9a-f]+|[a-z]+);/gi, (m, body) => {
+		if (body[0] === "#") {
+			const cp = body[1]?.toLowerCase() === "x" ? Number.parseInt(body.slice(2), 16) : Number.parseInt(body.slice(1), 10);
+			return Number.isFinite(cp) ? String.fromCodePoint(cp) : m;
+		}
+		return ENTITIES[body.toLowerCase()] ?? m;
+	});
+}
+
 function displayName(r) {
-	const stripped = String(r.title_1 ?? "").replace(/<[^>]*>/g, "").trim();
+	const stripped = decodeEntities(String(r.title_1 ?? "").replace(/<[^>]*>/g, "")).replace(/\s+/g, " ").trim();
 	return stripped || String(r.field_location ?? "").trim();
+}
+
+// The band a frequency falls in, by the same ranges the feed's own field_band text names (2 Meters, 70 Centimeters,
+// ...; confirmed live, every record seen uses one of these five) - "Other" for anything outside them, rather than
+// refusing the record: a repeater on some other band is still real, just not one of today's five
+const BANDS = [[50, 54, "6m"], [144, 148, "2m"], [420, 450, "70cm"], [902, 928, "33cm"], [1240, 1300, "23cm"]];
+export function bandOf(mhz) {
+	for (const [lo, hi, name] of BANDS) if (mhz >= lo && mhz <= hi) return name;
+	return "Other";
+}
+
+// field_location with its trailing "(...)" (the coordinating club, or just as often a bare callsign - "Kelowna
+// (OCARC)", "Kelowna (VA7UN)" are both real, confirmed live) dropped, for grouping repeaters that cover the same
+// area together - never shown on its own: at 3 to 38 characters in the real data it is the reason a zone can't just
+// be named after one
+export function regionOf(location) {
+	return String(location ?? "").replace(/\s*\([^()]*\)\s*$/, "").trim();
+}
+
+// Common-word shortenings hams already write by hand (confirmed live: OCARC's own titles already shorten
+// "Mountain" to "Mtn" on some records but not others) - tried before ever cutting a name short outright
+const ABBREV = [
+	[/\bMountain\b/gi, "Mtn"], [/\bMount\b/gi, "Mt"],
+	[/\bNorthwest\b/gi, "NW"], [/\bNortheast\b/gi, "NE"], [/\bSouthwest\b/gi, "SW"], [/\bSoutheast\b/gi, "SE"],
+	[/\bNorth\b/gi, "N"], [/\bSouth\b/gi, "S"], [/\bEast\b/gi, "E"], [/\bWest\b/gi, "W"],
+	[/\bRepeater\b/gi, "Rptr"], [/\bGateway\b/gi, "GW"], [/\bStation\b/gi, "Sta"], [/\bJunction\b/gi, "Jct"],
+	[/\bMemorial\b/gi, "Mem"], [/\bLookout\b/gi, "LO"], [/\bSimplex\b/gi, "Smplx"], [/\bMessaging\b/gi, "Msg"],
+	[/\bSystem\b/gi, "Sys"],
+];
+export function shortenPlaceName(text) {
+	let s = String(text ?? "");
+	for (const [re, short] of ABBREV) s = s.replace(re, short);
+	return s.replace(/\s+/g, " ").trim();
+}
+
+// A second pass, only worth trying once shortenPlaceName's result still doesn't fit: the qualifier that made two
+// otherwise-identical names distinct ("Kelowna Packet Node (alternate access)" / "... / Gateway") dropped, since the
+// base name is usually distinct enough on its own - output.js's fitName re-disambiguates if it turns out not to be
+export function dropQualifiers(text) {
+	return String(text ?? "").replace(/\s*\([^()]*\)\s*$/, "").replace(/\s*\/.*$/, "").trim();
 }
 
 function modesOf(text) {
@@ -94,8 +155,8 @@ function modesOf(text) {
 	return out.length ? out : ["FM"];
 }
 
-// Every repeater ocarc.ca's records describe: {callsign, name, mhz (output), offsetMhz, txTone, rxTone, modes,
-// operational, location, lat, lon}. A record without a call sign or a positive frequency is left out.
+// Every repeater ocarc.ca's records describe: {callsign, name, mhz (output), band, offsetMhz, txTone, rxTone,
+// modes, operational, location, lat, lon}. A record without a call sign or a positive frequency is left out.
 //
 // field_tx_tone/field_rx_tone are confirmed to already be the subscriber radio's own point of view (tx = what a
 // radio transmits to access the repeater, rx = what it listens for), so neither is flipped here.
@@ -108,7 +169,7 @@ export function parseRepeaters(records) {
 		const pos = latLon(r.field_lat_long);
 		const status = String(r.field_s ?? "").trim();
 		out.push({
-			callsign, name: displayName(r) || callsign, mhz, offsetMhz: num(r.field_transmit_offset),
+			callsign, name: displayName(r) || callsign, mhz, band: bandOf(mhz), offsetMhz: num(r.field_transmit_offset),
 			txTone: tone(r.field_tx_tone), rxTone: tone(r.field_rx_tone), modes: modesOf(r.field_mode_1),
 			operational: status === "On Air" || status === "On Air*",
 			location: String(r.field_location ?? "").trim(), lat: pos?.lat ?? null, lon: pos?.lon ?? null,

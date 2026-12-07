@@ -113,6 +113,18 @@ that prefix, rather than trusting `JSON.parse` on the whole reply. The feed has 
 every repeater, cached for the rest of the page's life. `field_tx_tone`/`field_rx_tone` are confirmed to already be
 the subscriber radio's own point of view, so `output.js`'s `addOcarcChannels` maps them straight across.
 
+`addOcarcChannels` groups the repeaters it adds into zones by band (`ocarc.js`'s `bandOf`, read off each
+repeater's own frequency rather than the feed's free-text `field_band`), splitting a band into more than one zone
+("OCARC 2m 1", "OCARC 2m 2", ...) whenever it holds more than the zone channel limit (`LIMITS.zoneChannels`) -
+sorted by region (`regionOf`, `field_location` with its trailing club or callsign dropped) first, so a forced split
+stays geographically contiguous. Band, not region, is the zone's own name: `field_location` runs from 3 to 38
+characters in the real feed (confirmed live), far past the 16-byte zone/channel name limit, so region can only ever
+be a sort key here. Each channel's own name goes through the same limit by way of `fitName` (condense with
+`shortenPlaceName`'s common-word table, then `dropQualifiers`, before ever cutting outright, then disambiguated
+against every name already chosen - two different repeaters condensing to the same text would otherwise collide
+into one indistinguishable channel). This isn't a hypothetical: 74 of ocarc.ca's 240 repeaters (2026-12) have a
+title over the limit, the longest more than twice that.
+
 ## Tests
 
 `site/tests/codeplug.test.mjs` checks the decoder and encoder against the radio's own codeplug code: `fixtures.py`
